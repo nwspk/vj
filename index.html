@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Newspeak VJ</title>
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000'/%3E%3Cpath d='M4 16c3-9 5-9 6 0s3 9 6 0 3-9 6 0 3 9 6 0' fill='none' stroke='%237dff9e' stroke-width='2.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="admin">
+<canvas id="scope"></canvas>
+
+<aside id="panel" aria-label="VJ controls">
+  <header class="top">
+    <div class="brand"><span class="led"></span>Newspeak&nbsp;VJ</div>
+    <button id="play" class="play" title="Play the playlist fullscreen">&#9654; Play</button>
+  </header>
+  <p class="hint">During playback: <kbd>Esc</kbd> back here &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> skip &middot; <kbd>Space</kbd> hold &middot; <kbd>B</kbd> blackout</p>
+
+  <section>
+    <h2>Playlist</h2>
+    <ol id="scenes" class="scenes"></ol>
+    <div class="row add">
+      <select id="addType" aria-label="Scene type"></select>
+      <button id="addBtn">+ Add scene</button>
+    </div>
+  </section>
+
+  <section id="editor">
+    <h2>Scene <span id="edName" class="dim"></span></h2>
+    <div id="edFields" class="fields"></div>
+  </section>
+
+  <section>
+    <h2>Phosphor</h2>
+    <div id="lookFields" class="fields"></div>
+  </section>
+
+  <section>
+    <h2>Sound</h2>
+    <div class="row">
+      <button id="micBtn">Enable microphone</button>
+      <span id="micStatus" class="dim small"></span>
+    </div>
+    <div class="meters" aria-hidden="true">
+      <div><span>bass</span><i id="mBass"></i></div>
+      <div><span>mid</span><i id="mMid"></i></div>
+      <div><span>high</span><i id="mHigh"></i></div>
+      <div><span>beat</span><i id="mBeat"></i></div>
+    </div>
+    <div id="audioFields" class="fields"></div>
+  </section>
+
+  <section>
+    <h2>Playback</h2>
+    <div id="playFields" class="fields"></div>
+  </section>
+
+  <section>
+    <h2>Logos</h2>
+    <ul id="logoList" class="logos"></ul>
+    <label class="button file">Upload SVG or PNG&hellip;
+      <input type="file" id="logoUpload" accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp">
+    </label>
+    <p class="small dim">Dark line art on a light background traces best. Uploading adds a scene for it.</p>
+  </section>
+
+  <section>
+    <h2>Setup</h2>
+    <div class="row">
+      <button id="exportBtn">Export</button>
+      <label class="button file">Import<input type="file" id="importFile" accept=".json,application/json"></label>
+      <button id="resetBtn" class="danger">Reset</button>
+    </div>
+    <p class="small dim">Everything is saved in this browser. Open the page with <code>#play</code> on the end to start playing straight away (useful for a kiosk machine).</p>
+  </section>
+</aside>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="fatal" hidden></div>
+
+<script src="logos.js"></script>
+<script src="vj.js"></script>
+</body>
+</html>
