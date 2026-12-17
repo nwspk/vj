@@ -15,6 +15,12 @@ Live at https://vj.newspeak.house
 - **Sound:** turn on "React to sound" and the scenes pulse with the music in the room
   (via the microphone of the machine running the projector). The "Audio scope" scene
   draws the sound itself.
+- **Phosphor & beam:** besides colour, width, glow and persistence, the beam has a *speed* (points a
+  second, like an audio signal driving a real scope). Below *instant*, the beam visibly sweeps through busy
+  drawings like the roundel. *Amplifier bandwidth* and *ringing* round corners, overshoot and streak jumps
+  like real hardware; *corner dwell* makes bright vertices.
+- **Tune this scene:** each scene can set any phosphor or beam setting (and its sound sensitivity) for
+  itself; the rest follow the defaults. Settings blend while one scene morphs into the next.
 - **Logos:** upload an SVG or a PNG of line art and it is traced into beam strokes.
 - Settings live in the browser's local storage. Use Export/Import to move a setup
   between machines.

@@ -39,6 +39,7 @@
 			this.n = 0;
 			this.step = 0.008; // max segment length for straight lines (constant beam speed)
 			this.cue = 1;
+			this.corner = 0; // extra samples at the end of each straight line (bright vertices)
 		}
 		reset() { this.n = 0; this.cue = 1; }
 		ensure(k) {
@@ -70,11 +71,12 @@
 			const i = this.n * 3 - 3, x0 = this.data[i], y0 = this.data[i + 1], c0 = this.cue;
 			const dx = x - x0, dy = y - y0;
 			const k = Math.max(1, Math.ceil(Math.hypot(dx, dy) / this.step));
-			this.ensure(k);
+			this.ensure(k + this.corner);
 			for (let j = 1; j <= k; j++) {
 				const f = j / k;
 				this.push(x0 + dx * f, y0 + dy * f, c0 + (on - c0) * f);
 			}
+			for (let j = 0; j < this.corner; j++) this.push(x, y, on); // the beam lingers at the corner
 			this.cue = on;
 		}
 		// one sample of a parametric curve: the beam's speed (and so brightness) is the curve's own
@@ -961,7 +963,7 @@ void main(){
 			uniforms && uniforms(prog.u);
 			gl.drawArrays(gl.TRIANGLES, 0, 3);
 		}
-		draw(beam, look, region, dt, master) {
+		draw(beam, look, region, dt, master) { // look: the frame's tuning, with avg, scale and rgb filled in
 			const gl = this.gl;
 			gl.bindVertexArray(this.emptyVao);
 			// 1. phosphor decay
@@ -972,16 +974,9 @@ void main(){
 			this.pass(this.pFade, this.accum);
 			// 2. beam segments
 			if (beam.n > 1) {
-				const a = beam.data;
-				let sum = 0, cnt = 0;
-				for (let i = 1; i < beam.n; i++) {
-					if (a[i * 3 + 2] <= 0) continue;
-					sum += Math.hypot(a[i * 3] - a[i * 3 - 3], a[i * 3 + 1] - a[i * 3 - 2]);
-					cnt++;
-				}
-				const avg = cnt ? Math.max(sum / cnt, 1e-4) : beam.step;
+				const a = beam.data, avg = look.avg;
 				const k = Renderer.scaleFor(region), sigma = 0.0032 * look.beam;
-				const energy = look.brightness * sigma * 2.5066 * avg * (1 - d);
+				const energy = look.brightness * sigma * 2.5066 * avg * (1 - d) * look.scale;
 				gl.useProgram(this.pSeg.p);
 				gl.bindFramebuffer(gl.FRAMEBUFFER, this.accum.fb);
 				gl.viewport(region.x, region.y, region.w, region.h);
@@ -1014,7 +1009,7 @@ void main(){
 			gl.useProgram(pc.p);
 			[this.accum, this.a0, this.b0].forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.tex); });
 			gl.uniform1i(pc.u.u_accum, 0); gl.uniform1i(pc.u.u_a, 1); gl.uniform1i(pc.u.u_b, 2);
-			gl.uniform3fv(pc.u.u_color, PHOSPHORS[look.color] || PHOSPHORS.p31);
+			gl.uniform3fv(pc.u.u_color, look.rgb);
 			gl.uniform1f(pc.u.u_glow, look.glow);
 			gl.uniform1f(pc.u.u_master, master);
 			gl.uniform1f(pc.u.u_grat, look.graticule ? 1 : 0);
@@ -1025,6 +1020,67 @@ void main(){
 			gl.viewport(0, 0, this.w, this.h);
 			gl.drawArrays(gl.TRIANGLES, 0, 3);
 			gl.activeTexture(gl.TEXTURE0);
+		}
+	}
+
+	// ───────────────────────── the beam in time ─────────────────────────
+	// A real beam takes time to draw. At a beam speed (points a second, like an audio DAC) a cursor walks
+	// round the scene's points, carrying on each frame where it stopped; each point is dimmed by how long
+	// before the end of the frame it was drawn, so busy drawings show the beam sweeping through them.
+	// The amplifier: a second-order low-pass on the beam's position (rounded corners, overshoot, ringing,
+	// visible jumps). "Instant" draws the whole drawing every frame, as before.
+	class Scanner {
+		constructor() { this.out = new Beam(); this.cursor = 0; this.carry = 0; this.fx = 0; this.fy = 0; this.vx = 0; this.vy = 0; }
+		process(src, L, dt) {
+			const s = src.data, n = src.n, out = this.out;
+			let sum = 0, cnt = 0; // the average lit segment sets how bright a line is
+			for (let i = 1; i < n; i++) {
+				if (s[i * 3 + 2] <= 0) continue;
+				sum += Math.hypot(s[i * 3] - s[i * 3 - 3], s[i * 3 + 1] - s[i * 3 - 2]);
+				cnt++;
+			}
+			L.avg = cnt ? Math.max(sum / cnt, 1e-4) : src.step;
+			L.scale = 1;
+			const rate = Number(L.rate) || 0;
+			const w = L.bandwidth >= 25 ? 0 : Math.min(1, (TAU * L.bandwidth * 1000) / (rate || 48000)), w2 = w * w, damp = w / Math.max(0.3, L.ringing);
+			const step = (x, y) => {
+				if (!w) { this.fx = x; this.fy = y; return; }
+				this.vx += w2 * (x - this.fx) - damp * this.vx; this.vy += w2 * (y - this.fy) - damp * this.vy;
+				this.fx += this.vx; this.fy += this.vy;
+			};
+			out.reset();
+			if (n < 2) return out;
+			if (!rate) {
+				if (!w) return src;
+				this.fx = s[0]; this.fy = s[1]; this.vx = this.vy = 0;
+				out.ensure(n);
+				for (let i = 0; i < n; i++) { step(s[i * 3], s[i * 3 + 1]); out.push(this.fx, this.fy, s[i * 3 + 2]); }
+				return out;
+			}
+			this.carry += rate * dt;
+			const S = Math.min(Math.floor(this.carry), 120000);
+			this.carry -= Math.floor(this.carry);
+			if (S < 1) return out;
+			// the decay over this frame, so a point drawn early in it has already faded a little by its end
+			// (point k of S is drawn at (k + 1) / S of the way through the frame and keeps d^(1 − that) of its light)
+			const d = Math.max(0.02, L.persistence > 0 ? Math.pow(L.persistence, dt * 60) : 0), r = Math.pow(d, -1 / S);
+			let wt = Math.pow(d, (S - 1) / S);
+			out.ensure(S + 1);
+			out.push(this.fx, this.fy, 0); // where the beam was at the end of the last frame
+			let c = Math.floor(this.cursor) % n;
+			for (let k = 0; k < S; k++) {
+				step(s[c * 3], s[c * 3 + 1]);
+				out.push(this.fx, this.fy, s[c * 3 + 2] * wt);
+				wt *= r;
+				if (++c >= n) c = 0;
+			}
+			this.cursor = c;
+			// Energy per point: "auto" keeps every scene as bright as instant mode (n/S); dimming makes a drawing
+			// with more points dimmer, as on a real scope, where each spot is revisited less often.
+			// (and points drawn earlier in the frame have partly faded by its end: make up the average loss)
+			const kept = d < 0.999 ? (1 - d) / -Math.log(d) : 1;
+			L.scale = ((n / S) * Math.min(2, Math.pow(2000 / n, L.dimming))) / kept;
+			return out;
 		}
 	}
 
@@ -1078,8 +1134,7 @@ void main(){
 		}
 	};
 
-	function applyAudio(beam, t) {
-		const s = config.audio.sensitivity;
+	function applyAudio(beam, t, s) {
 		const sc = 1 + s * (0.16 * audio.bass + 0.2 * audio.beat);
 		const rot = s * 0.09 * audio.beat * audio.kick + 0.02 * s * Math.sin(t * 0.5) * audio.mid;
 		const jit = s * 0.01 * audio.high * audio.high;
@@ -1226,7 +1281,14 @@ void main(){
 	const LOOK_FIELDS = [
 		SEL('color', 'Phosphor', [['p31', 'P31 green'], ['p1', 'P1 green'], ['p7', 'P7 blue'], ['p3', 'P3 amber'], ['p4', 'P4 white'], ['red', 'Red']], 'p31'),
 		R('beam', 'Beam width', 0.4, 5, 1.5, 0.05), R('brightness', 'Brightness', 0.2, 3, 1.1), R('glow', 'Glow', 0, 3, 1.1),
-		R('persistence', 'Persistence', 0, 0.97, 0.82, 0.005), R('blanking', 'Retrace lines', 0, 0.6, 0, 0.01, { help: 'Show the faint jumps between strokes, like a scope without blanking.' }),
+		R('persistence', 'Persistence', 0, 0.97, 0.82, 0.005, { help: 'How long the phosphor glows after the beam passes.' }),
+		SEL('rate', 'Beam speed', [['0', 'Instant (whole drawing every frame)'], ['192000', '192,000 points/s'], ['96000', '96,000 points/s'], ['48000', '48,000 points/s (audio)'], ['24000', '24,000 points/s'], ['12000', '12,000 points/s']], '96000',
+			{ help: 'How fast the beam draws. Slower, and you see it sweep through busy drawings like the roundel.' }),
+		R('dimming', 'Busy scenes dimmer', 0, 1, 0.35, 0.01, { help: 'At 1 a drawing with more points is dimmer, as on a real scope; at 0 every scene is equally bright. Not used at instant speed.' }),
+		R('bandwidth', 'Amplifier bandwidth', 1, 25, 25, 0.5, { fmt: (v) => (v >= 25 ? 'perfect' : v + 'k'), help: 'Below perfect, corners round off and jumps between strokes streak, like a real amplifier.' }),
+		R('ringing', 'Ringing', 0.5, 4, 0.9, 0.05, { help: 'Overshoot and wobble after sharp turns (with bandwidth below perfect).' }),
+		I('cornerDwell', 'Corner dwell', 0, 6, 0, { help: 'Extra beam time at each corner of straight lines: bright vertex dots.' }),
+		R('blanking', 'Retrace lines', 0, 0.6, 0, 0.01, { help: 'Show the faint jumps between strokes, like a scope without blanking.' }),
 		{ k: 'graticule', label: 'Graticule', type: 'bool', def: false }
 	];
 	const AUDIO_FIELDS = [
@@ -1234,6 +1296,20 @@ void main(){
 		R('sensitivity', 'Sensitivity', 0, 3, 1),
 		{ k: 'autogain', label: 'Auto gain', type: 'bool', def: true }
 	];
+	// what a scene can set for itself: every phosphor and beam setting, and how hard it reacts to sound
+	const TUNE_FIELDS = [...LOOK_FIELDS.map((d) => ({ ...d, from: 'look' })), { ...AUDIO_FIELDS[1], label: 'Sound sensitivity', from: 'audio' }];
+	function tuningOf(cfg) {
+		const o = {};
+		for (const d of TUNE_FIELDS) { const v = cfg && cfg.tune ? cfg.tune[d.k] : undefined; o[d.k] = v !== undefined ? v : config[d.from][d.k]; }
+		o.rgb = PHOSPHORS[o.color] || PHOSPHORS.p31;
+		return o;
+	}
+	function blendTuning(a, b, u) {
+		const o = {};
+		for (const d of TUNE_FIELDS) o[d.k] = d.type === 'range' || d.type === 'int' ? lerp(a[d.k], b[d.k], u) : u < 0.5 ? a[d.k] : b[d.k];
+		o.rgb = a.rgb.map((v, i) => lerp(v, b.rgb[i], u));
+		return o;
+	}
 	const PLAY_FIELDS = [R('transition', 'Morph time', 0, 8, 2.5, 0.1, { help: 'Seconds the beam spends melting from one scene into the next.' }), { k: 'shuffle', label: 'Shuffle', type: 'bool', def: false }];
 	const defaultsOf = (fields) => Object.fromEntries(fields.map((f) => [f.k, f.def]));
 
@@ -1242,7 +1318,9 @@ void main(){
 		if (!def) return null;
 		const params = {};
 		for (const d of def.params) params[d.k] = s.params && s.params[d.k] !== undefined ? s.params[d.k] : d.def;
-		return { id: s.id || uid(), type: s.type, duration: Number(s.duration) > 0 ? Number(s.duration) : 30, params };
+		const tune = {};
+		for (const d of TUNE_FIELDS) if (s.tune && s.tune[d.k] !== undefined) tune[d.k] = s.tune[d.k];
+		return { id: s.id || uid(), type: s.type, duration: Number(s.duration) > 0 ? Number(s.duration) : 30, params, tune };
 	}
 	function defaultConfig(logos = []) {
 		const S = (type, duration, params) => normScene({ type, duration, params });
@@ -1311,7 +1389,7 @@ void main(){
 	try { renderer = new Renderer(canvas); }
 	catch (e) { const f = $('#fatal'); f.hidden = false; f.textContent = e.message; panel.remove(); return; }
 
-	const beamA = new Beam(), beamB = new Beam(), beamM = new Beam();
+	const beamA = new Beam(), beamB = new Beam(), beamM = new Beam(), scanner = new Scanner();
 	const st = { mode: 'admin', sel: 0, index: 0, cur: null, next: null, transStart: 0, transDur: 0, hold: false, blackout: false, master: 1, now: 0 };
 	const FALLBACK = normScene({ type: 'lissajous', params: {} });
 
@@ -1371,16 +1449,20 @@ void main(){
 
 		const reg = region(), ext = Renderer.extents(reg);
 		const ctx = { dt, audio, xmax: ext.xmax, ymax: ext.ymax };
+		const tA = tuningOf(st.cur.cfg);
+		beamA.corner = Math.round(tA.cornerDwell);
 		renderScene(st.cur, beamA, ctx);
-		let out = beamA;
+		let out = beamA, T = tA;
 		if (st.next) {
+			const tB = tuningOf(st.next.cfg), u = easeInOut(clamp((now - st.transStart) / st.transDur, 0, 1));
+			beamB.corner = Math.round(tB.cornerDwell);
 			renderScene(st.next, beamB, ctx);
-			morph(beamM, beamA, beamB, easeInOut(clamp((now - st.transStart) / st.transDur, 0, 1)));
-			out = beamM;
+			morph(beamM, beamA, beamB, u);
+			out = beamM; T = blendTuning(tA, tB, u); // settings melt across too
 		}
-		if (config.audio.reactive && audio.active) applyAudio(out, now);
+		if (config.audio.reactive && audio.active) applyAudio(out, now, T.sensitivity);
 		st.master = lerp(st.master, st.blackout ? 0 : 1, 1 - Math.exp(-dt * 4));
-		renderer.draw(out, config.look, reg, dt, st.master);
+		renderer.draw(scanner.process(out, T, dt), T, reg, dt, st.master);
 		if (st.mode === 'admin') updateMeters();
 		requestAnimationFrame(frame);
 	}
@@ -1452,8 +1534,9 @@ void main(){
 		if (def.type === 'range' || def.type === 'int') {
 			input = h('input', { type: 'range', id, min: def.min, max: def.max, step: def.type === 'int' ? 1 : def.step });
 			input.value = v;
-			out = h('output', { for: id }, fmt(v));
-			input.addEventListener('input', () => { const n = def.type === 'int' ? parseInt(input.value, 10) : parseFloat(input.value); obj[def.k] = n; out.textContent = fmt(n); onChange(def); });
+			const show = def.fmt || fmt;
+			out = h('output', { for: id }, show(v));
+			input.addEventListener('input', () => { const n = def.type === 'int' ? parseInt(input.value, 10) : parseFloat(input.value); obj[def.k] = n; out.textContent = show(n); onChange(def); });
 		} else if (def.type === 'select') {
 			input = h('select', { id });
 			const opts = typeof def.options === 'function' ? def.options() : def.options;
@@ -1475,6 +1558,10 @@ void main(){
 		show(st.sel, trans);
 	}
 
+	function summaryOf(s) {
+		const def = SCENES[s.type], n = Object.keys(s.tune || {}).length;
+		return (def.summary ? def.summary(s.params) : '') + (n ? ` · ${n} tuned` : '');
+	}
 	function renderPlaylist() {
 		const ol = $('#scenes');
 		ol.replaceChildren();
@@ -1485,7 +1572,7 @@ void main(){
 			dur.addEventListener('change', () => { s.duration = clamp(parseFloat(dur.value) || 30, 2, 3600); dur.value = s.duration; save(); });
 			ol.append(h('li', { class: 'scene' + (i === st.sel ? ' sel' : ''), onclick: () => select(i) },
 				h('span', { class: 'num' }, String(i + 1).padStart(2, '0')),
-				h('span', { class: 'name' }, def.label, h('small', {}, def.summary ? def.summary(s.params) : '')),
+				h('span', { class: 'name' }, def.label, h('small', {}, summaryOf(s))),
 				h('span', { class: 'dur' }, dur, 's'),
 				h('span', { class: 'btns' },
 					btn('↑', 'Move up', () => move(i, -1)),
@@ -1516,9 +1603,45 @@ void main(){
 				save();
 				const li = $('#scenes').children[st.sel];
 				const sm = li && li.querySelector('.name small');
-				if (sm) sm.textContent = SCENES[s.type].summary ? SCENES[s.type].summary(s.params) : '';
+				if (sm) sm.textContent = summaryOf(s);
 				if (st.cur && st.cur.cfg !== s && !st.next) show(st.sel, 0.5);
 			}));
+		box.append(tuningPanel(s));
+	}
+
+	// "Tune this scene": every phosphor and beam setting, following the global one until you change it here.
+	let tuneOpen = false;
+	function tuningPanel(s) {
+		s.tune = s.tune || {};
+		const count = () => Object.keys(s.tune).length;
+		const badge = h('span', { class: 'badge' });
+		const setBadge = () => { const n = count(); badge.textContent = n ? `${n} set for this scene` : 'all from the defaults'; };
+		setBadge();
+		const det = h('details', { class: 'tune' }, h('summary', {}, 'Tune this scene ', badge));
+		det.open = tuneOpen;
+		det.addEventListener('toggle', () => { tuneOpen = det.open; });
+		const refreshList = () => { setBadge(); const sm = $('#scenes').children[st.sel]?.querySelector('.name small'); if (sm) sm.textContent = summaryOf(s); save(); };
+		for (const d of TUNE_FIELDS) {
+			const own = s.tune[d.k] !== undefined;
+			const temp = { [d.k]: own ? s.tune[d.k] : config[d.from][d.k] };
+			const cb = h('input', { type: 'checkbox', title: 'Use a setting of its own for this scene', 'aria-label': `${d.label}: set for this scene only` });
+			cb.checked = own;
+			const row = h('div', { class: 'tunerow' + (own ? ' on' : '') });
+			const f = field({ ...d, help: undefined }, temp, () => {
+				s.tune[d.k] = temp[d.k];
+				cb.checked = true; row.classList.add('on');
+				refreshList();
+			});
+			cb.addEventListener('change', () => {
+				if (cb.checked) { s.tune[d.k] = temp[d.k]; row.classList.add('on'); }
+				else { delete s.tune[d.k]; refreshList(); renderEditor(); return; }
+				refreshList();
+			});
+			row.append(cb, f);
+			det.append(row);
+		}
+		det.append(h('p', { class: 'small dim' }, 'Ticked settings belong to this scene; the rest follow Phosphor & beam below. Change one and it is ticked for you.'));
+		return det;
 	}
 
 	function renderSettings() {
