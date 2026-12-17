@@ -85,7 +85,7 @@ textarea { width: 100%; resize: vertical; min-height: 54px; }
 /* playlist */
 .scenes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .scene {
-	display: grid; grid-template-columns: 22px 1fr auto auto; gap: 8px; align-items: center;
+	display: grid; grid-template-columns: 16px 22px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; user-select: none;
 	padding: 6px 8px; border: 1px solid transparent; border-radius: 4px; cursor: pointer;
 	background: rgba(255, 255, 255, 0.02);
 }
@@ -94,8 +94,12 @@ textarea { width: 100%; resize: vertical; min-height: 54px; }
 .scene .num { color: var(--dim); font-size: 11px; }
 .scene .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scene .name small { color: var(--dim); margin-left: 6px; }
-.scene .dur { display: flex; align-items: center; gap: 3px; color: var(--dim); }
-.scene .dur input { width: 52px; padding: 2px 4px; text-align: right; }
+.scene .secs { color: var(--accent); font-size: 11px; }
+.scene .grip { color: var(--dim); cursor: grab; touch-action: none; font-size: 15px; line-height: 1; text-align: center; padding: 6px 0; margin: -6px 0; }
+.scene:hover .grip { color: var(--ink); }
+.scene.dragging { border-color: var(--accent); background: rgba(125, 255, 158, 0.14); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); position: relative; z-index: 1; cursor: grabbing; }
+body.reordering, body.reordering * { cursor: grabbing !important; }
+.scene:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .scene .btns { display: flex; gap: 2px; }
 .scene .btns button { padding: 1px 5px; font-size: 11px; border-color: transparent; background: transparent; color: var(--dim); }
 .scene .btns button:hover { color: #fff; border-color: var(--line); }

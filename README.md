@@ -7,8 +7,9 @@ Live at https://vj.newspeak.house
 
 ## Using it
 
-- **Playlist:** add scenes, set how many seconds each one plays, reorder, duplicate.
-  Click a scene to preview and edit it.
+- **Playlist:** add scenes, drag them into order (by the grip on a touch screen, or Alt+↑/↓ from the
+  keyboard), duplicate. Click a scene to preview and edit it. *Seconds per scene* (Playback) sets how long
+  each one plays; a scene can set its own time under *Tune this scene*.
 - **Play** goes fullscreen and cycles through the playlist, morphing between scenes.
   During playback: `Esc` back to the controls, `←` `→` skip, `Space` hold the current
   scene, `B` blackout.

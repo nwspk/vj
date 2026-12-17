@@ -1297,7 +1297,11 @@ void main(){
 		{ k: 'autogain', label: 'Auto gain', type: 'bool', def: true }
 	];
 	// what a scene can set for itself: every phosphor and beam setting, and how hard it reacts to sound
-	const TUNE_FIELDS = [...LOOK_FIELDS.map((d) => ({ ...d, from: 'look' })), { ...AUDIO_FIELDS[1], label: 'Sound sensitivity', from: 'audio' }];
+	const TUNE_FIELDS = [
+		{ ...R('duration', 'Seconds on screen', 5, 300, 30, 1), from: 'playback' },
+		...LOOK_FIELDS.map((d) => ({ ...d, from: 'look' })),
+		{ ...AUDIO_FIELDS[1], label: 'Sound sensitivity', from: 'audio' }
+	];
 	function tuningOf(cfg) {
 		const o = {};
 		for (const d of TUNE_FIELDS) { const v = cfg && cfg.tune ? cfg.tune[d.k] : undefined; o[d.k] = v !== undefined ? v : config[d.from][d.k]; }
@@ -1310,7 +1314,7 @@ void main(){
 		o.rgb = a.rgb.map((v, i) => lerp(v, b.rgb[i], u));
 		return o;
 	}
-	const PLAY_FIELDS = [R('transition', 'Morph time', 0, 8, 2.5, 0.1, { help: 'Seconds the beam spends melting from one scene into the next.' }), { k: 'shuffle', label: 'Shuffle', type: 'bool', def: false }];
+	const PLAY_FIELDS = [R('duration', 'Seconds per scene', 5, 300, 30, 1, { help: 'How long each scene stays on screen. A scene can set its own time under Tune this scene.' }), R('transition', 'Morph time', 0, 8, 2.5, 0.1, { help: 'Seconds the beam spends melting from one scene into the next.' }), { k: 'shuffle', label: 'Shuffle', type: 'bool', def: false }];
 	const defaultsOf = (fields) => Object.fromEntries(fields.map((f) => [f.k, f.def]));
 
 	function normScene(s) {
@@ -1320,10 +1324,10 @@ void main(){
 		for (const d of def.params) params[d.k] = s.params && s.params[d.k] !== undefined ? s.params[d.k] : d.def;
 		const tune = {};
 		for (const d of TUNE_FIELDS) if (s.tune && s.tune[d.k] !== undefined) tune[d.k] = s.tune[d.k];
-		return { id: s.id || uid(), type: s.type, duration: Number(s.duration) > 0 ? Number(s.duration) : 30, params, tune };
+		return { id: s.id || uid(), type: s.type, params, tune };
 	}
 	function defaultConfig(logos = []) {
-		const S = (type, duration, params) => normScene({ type, duration, params });
+		const S = (type, _seconds, params) => normScene({ type, params }); // (the seconds are the playlist's, not the scene's)
 		return {
 			version: 1,
 			look: defaultsOf(LOOK_FIELDS),
@@ -1443,7 +1447,7 @@ void main(){
 		fit();
 		audio.update(dt, now);
 		if (!st.cur) show(st.sel, 0);
-		if (st.mode === 'play' && !st.hold && !st.next && config.scenes.length > 1 && now - st.cur.start >= st.cur.cfg.duration)
+		if (st.mode === 'play' && !st.hold && !st.next && config.scenes.length > 1 && now - st.cur.start >= tuningOf(st.cur.cfg).duration)
 			show(nextIndex(), config.playback.transition);
 		if (st.next && now - st.transStart >= st.transDur) { st.cur = st.next; st.next = null; }
 
@@ -1505,7 +1509,7 @@ void main(){
 		if (e.key === 'Escape') { exitPlay(); }
 		else if (e.key === 'ArrowRight') { show(nextIndex(1), Math.min(1.2, config.playback.transition)); }
 		else if (e.key === 'ArrowLeft') { show(nextIndex(-1), Math.min(1.2, config.playback.transition)); }
-		else if (e.key === ' ') { st.hold = !st.hold; if (!st.hold && st.cur) st.cur.start = st.now - Math.min(st.now - st.cur.start, st.cur.cfg.duration - 3); toast(st.hold ? 'Holding this scene' : 'Playlist resumed'); }
+		else if (e.key === ' ') { st.hold = !st.hold; if (!st.hold && st.cur) st.cur.start = st.now - Math.min(st.now - st.cur.start, tuningOf(st.cur.cfg).duration - 3); toast(st.hold ? 'Holding this scene' : 'Playlist resumed'); }
 		else if (e.key === 'b' || e.key === 'B') { st.blackout = !st.blackout; }
 		else return;
 		e.preventDefault();
@@ -1567,22 +1571,70 @@ void main(){
 		ol.replaceChildren();
 		const btn = (label, title, fn) => h('button', { title, 'aria-label': title, onclick: (e) => { e.stopPropagation(); fn(); } }, label);
 		config.scenes.forEach((s, i) => {
-			const def = SCENES[s.type];
-			const dur = h('input', { type: 'number', min: 2, max: 3600, step: 1, value: s.duration, 'aria-label': 'Duration in seconds', onclick: (e) => e.stopPropagation() });
-			dur.addEventListener('change', () => { s.duration = clamp(parseFloat(dur.value) || 30, 2, 3600); dur.value = s.duration; save(); });
-			ol.append(h('li', { class: 'scene' + (i === st.sel ? ' sel' : ''), onclick: () => select(i) },
+			const def = SCENES[s.type], own = s.tune && s.tune.duration !== undefined;
+			const li = h('li', { class: 'scene' + (i === st.sel ? ' sel' : ''), tabindex: 0, 'data-id': s.id, 'aria-label': `${i + 1}. ${def.label}. Drag, or Alt with the arrow keys, to move it.` },
+				h('span', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, '⠿'),
 				h('span', { class: 'num' }, String(i + 1).padStart(2, '0')),
 				h('span', { class: 'name' }, def.label, h('small', {}, summaryOf(s))),
-				h('span', { class: 'dur' }, dur, 's'),
+				h('span', { class: 'secs', title: own ? 'Set for this scene' : 'Seconds per scene (Playback)' }, own ? `${Math.round(s.tune.duration)}s` : ''),
 				h('span', { class: 'btns' },
-					btn('↑', 'Move up', () => move(i, -1)),
-					btn('↓', 'Move down', () => move(i, 1)),
 					btn('⧉', 'Duplicate', () => { config.scenes.splice(i + 1, 0, normScene({ ...structuredClone(s), id: uid() })); save(); select(i + 1); }),
 					btn('✕', 'Remove', () => { config.scenes.splice(i, 1); save(); select(Math.min(i, config.scenes.length - 1)); }))
-			));
+			);
+			li.addEventListener('click', () => { if (!dragJustEnded) select(i); });
+			li.addEventListener('keydown', (e) => {
+				if (e.target !== li) return;
+				if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(i); }
+				else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); move(i, e.key === 'ArrowUp' ? -1 : 1); $('#scenes').children[clamp(i + (e.key === 'ArrowUp' ? -1 : 1), 0, config.scenes.length - 1)]?.focus(); }
+			});
+			li.addEventListener('pointerdown', (e) => startDrag(e, li));
+			ol.append(li);
 		});
 		if (!config.scenes.length) ol.append(h('li', { class: 'dim small' }, 'The playlist is empty: add a scene below.'));
 	}
+	let drag = null, dragJustEnded = false;
+	function startDrag(e, li) {
+		if (e.button !== 0 || e.target.closest('button')) return;
+		if (e.pointerType !== 'mouse' && !e.target.closest('.grip')) return;
+		drag = { li, id: li.dataset.id, y0: e.clientY, active: false, pointer: e.pointerId };
+		li.setPointerCapture(e.pointerId);
+	}
+	function dragMove(e) {
+		if (!drag || e.pointerId !== drag.pointer) return;
+		if (!drag.active) {
+			if (Math.abs(e.clientY - drag.y0) < 5) return;
+			drag.active = true;
+			drag.li.classList.add('dragging');
+			document.body.classList.add('reordering');
+		}
+		e.preventDefault();
+		const ol = $('#scenes'), rows = [...ol.children].filter((r) => r !== drag.li);
+		const before = rows.find((r) => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+		if (before) { if (drag.li.nextSibling !== before) ol.insertBefore(drag.li, before); }
+		else if (ol.lastChild !== drag.li) ol.append(drag.li);
+		// scroll the panel when dragging near its top or bottom edge
+		const pr = panel.getBoundingClientRect();
+		if (e.clientY < pr.top + 90) panel.scrollTop -= 12;
+		else if (e.clientY > pr.bottom - 50) panel.scrollTop += 12;
+	}
+	function dragEnd(e) {
+		if (!drag || e.pointerId !== drag.pointer) return;
+		const { active, li } = drag;
+		drag = null;
+		li.classList.remove('dragging');
+		document.body.classList.remove('reordering');
+		if (!active) return;
+		dragJustEnded = true;
+		setTimeout(() => { dragJustEnded = false; }, 0);
+		const selId = config.scenes[st.sel]?.id, byId = new Map(config.scenes.map((s) => [s.id, s]));
+		config.scenes = [...$('#scenes').children].map((r) => byId.get(r.dataset.id)).filter(Boolean);
+		st.sel = Math.max(0, config.scenes.findIndex((s) => s.id === selId));
+		save(); renderPlaylist();
+	}
+	addEventListener('pointermove', dragMove, { passive: false });
+	addEventListener('pointerup', dragEnd);
+	addEventListener('pointercancel', dragEnd);
+
 	function move(i, d) {
 		const j = i + d;
 		if (j < 0 || j >= config.scenes.length) return;
@@ -1620,7 +1672,7 @@ void main(){
 		const det = h('details', { class: 'tune' }, h('summary', {}, 'Tune this scene ', badge));
 		det.open = tuneOpen;
 		det.addEventListener('toggle', () => { tuneOpen = det.open; });
-		const refreshList = () => { setBadge(); const sm = $('#scenes').children[st.sel]?.querySelector('.name small'); if (sm) sm.textContent = summaryOf(s); save(); };
+		const refreshList = () => { setBadge(); renderPlaylist(); save(); };
 		for (const d of TUNE_FIELDS) {
 			const own = s.tune[d.k] !== undefined;
 			const temp = { [d.k]: own ? s.tune[d.k] : config[d.from][d.k] };
