@@ -341,6 +341,37 @@
 		return P;
 	}
 
+	// ───────────────────────── cached maths for scenes ─────────────────────────
+	let zetaCurveCache = null;
+	const zetaCurve = () => zetaCurveCache || (zetaCurveCache = new VJMath.RiemannCurve());
+	const orbitCache = new Map();
+	function orbitData(key) {
+		if (!orbitCache.has(key)) {
+			const o = VJMath.integrateOrbit(key);
+			let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+			for (let i = 0; i < o.pos.length; i += 2) { x0 = Math.min(x0, o.pos[i]); x1 = Math.max(x1, o.pos[i]); y0 = Math.min(y0, o.pos[i + 1]); y1 = Math.max(y1, o.pos[i + 1]); }
+			orbitCache.set(key, { ...o, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hw: Math.max(1e-6, (x1 - x0) / 2), hh: Math.max(1e-6, (y1 - y0) / 2) });
+		}
+		return orbitCache.get(key);
+	}
+	const treeCache = new Map();
+	function treeData(seed, p) {
+		const { levels, spread, bushy, lift, width, roots } = p;
+		const key = [seed, levels, spread, bushy, lift, width, roots].join();
+		if (!treeCache.has(key)) {
+			if (treeCache.size > 6) treeCache.delete(treeCache.keys().next().value);
+			const pieces = VJMath.treePlan({ seed, levels, spread, bushy, lift, width });
+			const rootPieces = roots ? VJMath.treePlan({ seed: seed + 1, levels: Math.max(2, levels - 2), spread, bushy, down: true, stem: 0.3, width: width * 1.2, lift: 0.1 }) : null;
+			let top = 0, bottom = 0, reach = 0;
+			for (const pc of [...pieces, ...(rootPieces || [])]) {
+				const e = [pc.foot[0] + pc.d[0] * pc.length, pc.foot[1] + pc.d[1] * pc.length, pc.foot[2] + pc.d[2] * pc.length];
+				top = Math.max(top, e[1]); bottom = Math.min(bottom, e[1]); reach = Math.max(reach, Math.hypot(e[0], e[2]));
+			}
+			treeCache.set(key, { pieces, roots: rootPieces, oy: (top + bottom) / 2, S: Math.max((top - bottom) / 2, reach) * 1.05, reach });
+		}
+		return treeCache.get(key);
+	}
+
 	// ───────────────────────── scenes ─────────────────────────
 	// Each scene type: params (schema for the editor), summary (playlist label), and
 	// create(params) → { render(beam, ctx) }. Params are read live, so edits show at once.
@@ -544,6 +575,181 @@
 			})
 		},
 
+		julia: {
+			label: 'Julia set',
+			params: [
+				SEL('c', 'Constant', [['wander', 'Wandering (animated)'], ['dendrite', 'Dendrite'], ['rabbit', 'Douady rabbit'], ['sanmarco', 'San Marco'], ['siegel', 'Siegel disc'], ['galaxy', 'Spiral galaxy'], ['dragon', 'Dragon']], 'wander'),
+				SEL('style', 'Style', [['contours', 'Contour lines'], ['dust', 'Point dust']], 'contours'),
+				I('levels', 'Contour lines', 2, 10, 6), R('speed', 'Wander speed', 0, 1, 0.12), R('zoom', 'Zoom', 0.5, 3, 1), R('spin', 'Spin', 0, 0.5, 0.03)
+			],
+			summary: (p) => p.c,
+			create: (p) => {
+				let field = null;
+				return {
+					render(beam, c) {
+						const C = { dendrite: [0, 1], rabbit: [-0.123, 0.745], sanmarco: [-0.75, 0], siegel: [-0.391, -0.587], galaxy: [-0.8, 0.156], dragon: [-0.835, -0.2321] }[p.c];
+						let cx, cy;
+						if (C) { cx = C[0] + 0.004 * Math.sin(c.t * 0.7); cy = C[1] + 0.004 * Math.cos(c.t * 0.5); }
+						else { const a = 1.9 + c.t * p.speed * 0.35; cx = 0.7885 * Math.cos(a); cy = 0.7885 * Math.sin(a); }
+						const k = 1.25 / p.zoom, rot = c.t * p.spin, cr = Math.cos(rot), sr = Math.sin(rot);
+						const put = (x, y, first, on) => { const X = x * cr - y * sr, Y = x * sr + y * cr; if (first) beam.moveTo(X, Y, on); else beam.lineTo(X, Y, on); };
+						if (p.style === 'dust') {
+							let x = 1, y = 0;
+							for (let i = 0; i < 5000; i++) { // inverse iteration: z → ±√(z − c)
+								const ax = x - cx, ay = y - cy, r = Math.hypot(ax, ay), sx = Math.sqrt((r + ax) / 2) * (Math.random() < 0.5 ? -1 : 1);
+								const sy = (ay < 0 ? -1 : 1) * Math.sqrt(Math.max(0, (r - ax) / 2)) * Math.sign(sx);
+								x = sx; y = sy;
+								if (i < 30) continue;
+								put(x / k, y / k, true, 1); put(x / k + 0.003, y / k, false, 1);
+							}
+							return;
+						}
+						// smooth escape-time field over the visible area, drawn as contour lines (outer dim, inner bright)
+						const R = Math.hypot(c.xmax, c.ymax), cell = 0.022, GW = Math.ceil((2 * R) / cell) + 1, GH = GW;
+						if (!field || field.length < GW * GH) field = new Float32Array(GW * GH);
+						const MAXI = 60;
+						VJMath.juliaField(cx, cy, GW, GH, -R * k, -R * k, cell * k, cell * k, MAXI, field);
+						const L = p.levels;
+						for (let l = 0; l < L; l++) {
+							const level = 3.2 * Math.pow((MAXI * 0.7) / 3.2, L > 1 ? l / (L - 1) : 1), on = 0.3 + 0.7 * (L > 1 ? l / (L - 1) : 1);
+							VJMath.contours(field, GW, GH, level, (xs, ys, n) => {
+								for (let i = 0; i < n; i++) put(-R + xs[i] * cell, -R + ys[i] * cell, i === 0, on);
+							});
+						}
+					}
+				};
+			}
+		},
+
+		riemann: {
+			label: 'Riemann ζ curve',
+			params: [R('speed', 'Pace', 0.2, 3, 1), R('tail', 'Tail (loops)', 0.5, 6, 2.5), R('size', 'Size', 0.3, 1.2, 0.95)],
+			summary: () => 'ζ(½ + it)',
+			// After Night Factor's loading screen: ζ(½ + it), turned a quarter turn, drawing itself at a steady pace
+			// through the zeros, its tail a few loops long and fading, the view easing to take in the tail.
+			create: (p) => {
+				const BASE = [-1.1, 1.1, -1.7, 1.8], box = BASE.slice(), boxV = [0, 0, 0, 0], ZOOM = 1.2;
+				let s = 0, hi = 0, lo = 0, zi = 0, pulse = 0;
+				return {
+					render(beam, c) {
+						const C = zetaCurve(), SPEED = (C.firstLoop / 3.2) * p.speed, TAIL = C.firstLoop * p.tail;
+						const { xs, ys, len } = C;
+						s += c.dt * SPEED;
+						while (len[len.length - 1] < s + SPEED * 3.2) C.extend();
+						while (hi < len.length - 2 && len[hi + 1] <= s) hi++;
+						while (lo < hi && len[lo] < s - TAIL) lo++;
+						while (zi < C.zeros.length && C.zeros[zi] <= hi) { zi++; pulse = 1; }
+						pulse *= Math.exp(-c.dt * 5);
+						const span = len[hi + 1] - len[hi], f = span > 0 ? Math.min(1, (s - len[hi]) / span) : 0;
+						const head = [xs[hi] + (xs[hi + 1] - xs[hi]) * f, ys[hi] + (ys[hi + 1] - ys[hi]) * f];
+						const seen = BASE.slice();
+						for (let q = lo; q < len.length && len[q] <= s + SPEED * 3; q++) {
+							if (xs[q] < seen[0]) seen[0] = xs[q]; if (xs[q] > seen[1]) seen[1] = xs[q];
+							if (ys[q] < seen[2]) seen[2] = ys[q]; if (ys[q] > seen[3]) seen[3] = ys[q];
+						}
+						const half = Math.max(-seen[0], seen[1]), want = [-half, half, seen[2], seen[3]];
+						for (let q = 0; q < 4; q++) {
+							const to = want[q] + (q % 2 ? 0.15 : -0.15) * (want[q] !== BASE[q]);
+							boxV[q] += ((to - box[q]) * ZOOM * ZOOM - 2 * ZOOM * boxV[q]) * c.dt;
+							box[q] += boxV[q] * c.dt;
+						}
+						const sc = p.size * Math.min((1.8 * c.xmax) / (box[1] - box[0]), (1.8 * c.ymax) / (box[3] - box[2]));
+						const oy = -((box[2] + box[3]) / 2) * sc;
+						const fade = (q) => Math.pow(Math.max(0, 1 - (s - len[q]) / TAIL), 1.4);
+						beam.moveTo(xs[lo] * sc, ys[lo] * sc + oy, fade(lo));
+						for (let q = lo + 1; q <= hi; q++) beam.lineTo(xs[q] * sc, ys[q] * sc + oy, fade(q));
+						beam.lineTo(head[0] * sc, head[1] * sc + oy, 1);
+						beam.dwell(6 + Math.round(pulse * 18));
+					}
+				};
+			}
+		},
+
+		threebody: {
+			label: 'Three-body orbit',
+			params: [
+				SEL('orbit', 'Orbit', () => Object.entries(VJMath.ORBITS).map(([k, o]) => [k, o.name]), 'figure8'),
+				R('period', 'Seconds per orbit', 2, 60, 9, 0.5), R('trail', 'Trail', 0.05, 1, 0.3), R('ghost', 'Whole path', 0, 0.5, 0.1), SIZE
+			],
+			summary: (p) => (VJMath.ORBITS[p.orbit] || {}).name || p.orbit,
+			create: (p) => ({
+				render(beam, c) {
+					const o = orbitData(p.orbit), M = o.M, P = o.pos;
+					const sc = p.size * Math.min((c.xmax * 0.95) / o.hw, (c.ymax * 0.95) / o.hh);
+					const X = (k, b) => (P[k * 6 + b * 2] - o.cx) * sc, Y = (k, b) => (P[k * 6 + b * 2 + 1] - o.cy) * sc;
+					if (p.ghost > 0) { // the whole orbit, faint (each body traces the same curve or its own)
+						for (let b = 0; b < 3; b++) {
+							beam.moveTo(X(0, b), Y(0, b), p.ghost);
+							for (let k = 8; k <= M; k += 8) beam.point(X(k % M, b), Y(k % M, b), p.ghost);
+						}
+					}
+					const now = ((c.t / p.period) % 1) * M, n = Math.max(2, Math.floor(p.trail * M));
+					for (let b = 0; b < 3; b++) {
+						for (let i = 0; i <= n; i++) {
+							const k = (Math.floor(now) - n + i + 2 * M) % M, on = Math.pow(i / n, 1.6);
+							if (i === 0) beam.moveTo(X(k, b), Y(k, b), on); else beam.point(X(k, b), Y(k, b), Math.max(on, 0.02));
+						}
+						beam.dwell(10);
+					}
+				}
+			})
+		},
+
+		tree: {
+			label: 'Crystal tree',
+			params: [
+				I('levels', 'Levels', 3, 7, 5), R('grow', 'Growing time', 3, 40, 14, 0.5), R('hold', 'Hold time', 0, 30, 8, 0.5),
+				R('spread', 'Fork angle', 0.1, 1.4, 0.95), R('bushy', 'Three-way forks', 0, 1, 0.75), R('lift', 'Turning up', 0, 1, 0.15),
+				R('width', 'Width', 0.5, 4, 3, 0.05), R('spin', 'Turn', 0, 0.6, 0.12),
+				{ k: 'roots', label: 'Roots', type: 'bool', def: true }, SIZE
+			],
+			summary: (p) => `${p.levels} levels`,
+			// After Night Factor's crystal trees: a shoot rises, each branch pushes out once its parent's tip has passed its
+			// fork, its growing end glowing; crystal points come last. Then it holds, fades, and a new one grows.
+			create: (p) => ({
+				render(beam, c) {
+					const FALL = 2.5, cycle = p.grow + p.hold + FALL, n = Math.floor(c.t / cycle), u = c.t - n * cycle;
+					const T = treeData(n * 7919 + 13, p);
+					const g = clamp(u / p.grow, 0, 1), fade = u > p.grow + p.hold ? 1 - (u - p.grow - p.hold) / FALL : 1;
+					const rot = rotator(-0.18, c.t * p.spin + n, 0), v = [0, 0, 0], w = [0, 0, 0];
+					const S = p.size / T.S, oy = T.oy;
+					const proj = (q, out) => { rot(q[0] * S, (q[1] - oy) * S, q[2] * S, out); return persp(out, 1); };
+					// the ground: a faint ellipse
+					for (let i = 0; i <= 64; i++) {
+						proj([Math.cos((i / 64) * TAU) * T.reach * 1.1, 0, Math.sin((i / 64) * TAU) * T.reach * 1.1], v);
+						if (i) beam.lineTo(v[0], v[1], 0.18 * fade); else beam.moveTo(v[0], v[1], 0.18 * fade);
+					}
+					const drawSet = (pieces, gg, mute) => {
+						for (const pc of pieces) {
+							const sp = clamp((gg - pc.t0) / (pc.t1 - pc.t0), 0, 1);
+							if (sp <= 0) continue;
+							const thick = pc.thin0 + (1 - pc.thin0) * clamp((gg - pc.t0) / Math.max(1e-3, 1 - pc.t0), 0, 1);
+							const Lp = pc.length * sp, tipL = Math.max(0, Lp - Math.min(Lp, pc.r1 * pc.point));
+							const foot = proj(pc.foot, [0, 0, 0]), neck = proj([pc.foot[0] + pc.d[0] * tipL, pc.foot[1] + pc.d[1] * tipL, pc.foot[2] + pc.d[2] * tipL], [0, 0, 0]);
+							const tip = proj([pc.foot[0] + pc.d[0] * Lp, pc.foot[1] + pc.d[1] * Lp, pc.foot[2] + pc.d[2] * Lp], w);
+							const on = depthCue((foot[2] + tip[2]) / 2) * fade * mute * (pc.glow ? 1.25 : 1);
+							let nx = -(tip[1] - foot[1]), ny = tip[0] - foot[0];
+							const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+							const r0 = pc.r0 * thick * S * 1.3, r1 = pc.r1 * thick * S * 1.3;
+							if (r0 > 0.0045 || pc.glow) { // a faceted shard: two sides and a point
+								beam.moveTo(foot[0] + nx * r0, foot[1] + ny * r0, on);
+								beam.lineTo(neck[0] + nx * r1, neck[1] + ny * r1, on);
+								beam.lineTo(tip[0], tip[1], on);
+								beam.lineTo(neck[0] - nx * r1, neck[1] - ny * r1, on);
+								beam.lineTo(foot[0] - nx * r0, foot[1] - ny * r0, on);
+							} else {
+								beam.moveTo(foot[0], foot[1], on);
+								beam.lineTo(tip[0], tip[1], on);
+							}
+							if (sp < 1) beam.dwell(4, 1); // the growing end glows
+						}
+					};
+					if (T.roots) drawSet(T.roots, clamp(g + 0.15, 0, 1), 0.45); // roots: muted, a little ahead
+					drawSet(T.pieces, g, 1);
+				}
+			})
+		},
+
 		waveform: {
 			label: 'Audio scope',
 			params: [
@@ -595,7 +801,7 @@ void main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2)); v_uv=p
 layout(location=0) in vec2 a_corner;
 layout(location=1) in vec3 a_p0;
 layout(location=2) in vec3 a_p1;
-uniform vec2 u_scale; uniform float u_r;
+uniform vec2 u_scale; uniform float u_r, u_blank;
 out vec2 v_local; out float v_len; out float v_on;
 void main(){
 	vec2 a=a_p0.xy, b=a_p1.xy, d=b-a; float len=length(d);
@@ -605,6 +811,7 @@ void main(){
 	float side = a_corner.y*u_r;
 	v_local=vec2(along,side); v_len=len; v_on=a_p1.z;
 	gl_Position=vec4((a+dir*along+nrm*side)*u_scale,0.0,1.0);
+	if(a_p1.z<=0.0 && u_blank<=0.0) gl_Position=vec4(2.0,2.0,2.0,1.0); // blanked jump: draw nothing at all
 }`;
 
 	const SEG_FRAG = `#version 300 es
@@ -1057,6 +1264,11 @@ void main(){
 				S('spirograph', 25, {}),
 				S('polyhedron', 20, { shape: 'icosahedron' }),
 				S('text', 20, { text: '{hm}', size: 0.6 }),
+				S('riemann', 40, {}),
+				S('julia', 30, {}),
+				S('threebody', 27, { orbit: 'figure8' }),
+				S('tree', 24, {}),
+				S('threebody', 30, { orbit: 'butterfly', period: 7 }),
 				S('waveform', 25, { mode: 'phase' })
 			]
 		};

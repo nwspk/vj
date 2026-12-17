@@ -24,6 +24,7 @@ Live at https://vj.newspeak.house
 
 - `index.html`, `style.css`: page and controls
 - `vj.js`: renderer (WebGL2), scenes, microphone, tracing, controls
+- `math.js`: the maths behind the Riemann ζ curve, three-body orbits, Julia contours and crystal trees (checkable in Node: `node -e "require('./math.js')"`)
 - `logos.js`: built-in logos as stroke paths
 - `tools/`: scripts that trace a PNG into `logos.js`
   (`python tools/build_logos.py path/to/newspeak-logo.png`, needs `opencv-python-headless`)
