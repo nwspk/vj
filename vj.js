@@ -1302,6 +1302,18 @@ void main(){
 		R('sway', 'Mids → sway', 0, 3, 1, 0.01, { help: 'A slow rocking that follows the mid frequencies.' }),
 		R('shimmer', 'Highs → shimmer', 0, 3, 1, 0.01, { help: 'The beam jitters with the treble.' })
 	];
+	// a global colour cycle: overrides every scene's phosphor, drifting through them all at its own pace
+	const CYCLE_FIELDS = [
+		{ k: 'colorCycle', label: 'Cycle phosphor colours', type: 'bool', def: false, help: 'Every scene, whatever its own phosphor, slowly drifts through all the colours in turn.' },
+		R('cycleSeconds', 'Seconds per colour', 5, 600, 60, 1, { help: 'How long each colour takes to melt into the next. Separate from the scene timing.' })
+	];
+	const CYCLE_ORDER = ['p31', 'p1', 'p7', 'p4', 'p3', 'red'];
+	function cycleRgb(phase) { // phase counts colours; ease so each colour lingers and the blend passes quickly
+		const n = CYCLE_ORDER.length, i = Math.floor(phase), f = phase - i;
+		const a = PHOSPHORS[CYCLE_ORDER[((i % n) + n) % n]], b = PHOSPHORS[CYCLE_ORDER[(((i + 1) % n) + n) % n]];
+		const u = easeInOut(f);
+		return a.map((v, j) => lerp(v, b[j], u));
+	}
 	// what a scene can set for itself: every phosphor and beam setting, and how hard it reacts to sound
 	const TUNE_FIELDS = [
 		{ ...R('duration', 'Seconds on screen', 5, 300, 30, 1), from: 'playback' },
@@ -1336,7 +1348,7 @@ void main(){
 		const S = (type, _seconds, params) => normScene({ type, params }); // (the seconds are the playlist's, not the scene's)
 		return {
 			version: 1,
-			look: defaultsOf(LOOK_FIELDS),
+			look: { ...defaultsOf(LOOK_FIELDS), ...defaultsOf(CYCLE_FIELDS) },
 			audio: defaultsOf(AUDIO_FIELDS),
 			playback: defaultsOf(PLAY_FIELDS),
 			logos,
@@ -1400,7 +1412,7 @@ void main(){
 	catch (e) { const f = $('#fatal'); f.hidden = false; f.textContent = e.message; panel.remove(); return; }
 
 	const beamA = new Beam(), beamB = new Beam(), beamM = new Beam(), scanner = new Scanner();
-	const st = { mode: 'admin', sel: 0, index: 0, cur: null, next: null, transStart: 0, transDur: 0, hold: false, blackout: false, master: 1, now: 0 };
+	const st = { cyclePhase: 0, mode: 'admin', sel: 0, index: 0, cur: null, next: null, transStart: 0, transDur: 0, hold: false, blackout: false, master: 1, now: 0 };
 	const FALLBACK = normScene({ type: 'lissajous', params: {} });
 
 	function instantiate(cfg) { return { cfg, inst: SCENES[cfg.type].create(cfg.params), start: st.now }; }
@@ -1470,6 +1482,8 @@ void main(){
 			morph(beamM, beamA, beamB, u);
 			out = beamM; T = blendTuning(tA, tB, u); // settings melt across too
 		}
+		st.cyclePhase += dt / Math.max(1, config.look.cycleSeconds);
+		if (config.look.colorCycle) T = { ...T, rgb: cycleRgb(st.cyclePhase) };
 		if (config.audio.reactive && audio.active) applyAudio(out, now, T.sensitivity, config.audio);
 		st.master = lerp(st.master, st.blackout ? 0 : 1, 1 - Math.exp(-dt * 4));
 		renderer.draw(scanner.process(out, T, dt), T, reg, dt, st.master);
@@ -1705,6 +1719,7 @@ void main(){
 	function renderSettings() {
 		const mount = (sel, fields, obj) => { const box = $(sel); box.replaceChildren(...fields.map((d) => field(d, obj, save))); };
 		mount('#lookFields', LOOK_FIELDS, config.look);
+		mount('#cycleFields', CYCLE_FIELDS, config.look);
 		mount('#audioFields', AUDIO_FIELDS, config.audio);
 		mount('#playFields', PLAY_FIELDS, config.playback);
 	}
