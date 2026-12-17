@@ -1264,11 +1264,13 @@ void main(){
 				S('spirograph', 25, {}),
 				S('polyhedron', 20, { shape: 'icosahedron' }),
 				S('text', 20, { text: '{hm}', size: 0.6 }),
+				S('logo', 30, { logo: 'ctfg', drawOn: 5 }),
 				S('riemann', 40, {}),
 				S('julia', 30, {}),
 				S('threebody', 27, { orbit: 'figure8' }),
 				S('tree', 24, {}),
 				S('threebody', 30, { orbit: 'butterfly', period: 7 }),
+				S('logo', 20, { logo: 'ctfg-mark', spin: 0.6, size: 0.7, drawOn: 2 }),
 				S('waveform', 25, { mode: 'phase' })
 			]
 		};
