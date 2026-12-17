@@ -1392,10 +1392,18 @@ void main(){
 			toast('Imported');
 		} catch (err) { toast(err.message || 'Could not import that file'); }
 	});
-	$('#resetBtn').addEventListener('click', () => {
-		if (!confirm('Reset the playlist and settings to the defaults? Uploaded logos are kept.')) return;
+	let resetArmed = 0;
+	$('#resetBtn').addEventListener('click', (e) => {
+		const b = e.currentTarget;
+		if (!resetArmed) { // click twice: no browser dialogs, which some embeds block
+			b.textContent = 'Really reset?';
+			resetArmed = setTimeout(() => { resetArmed = 0; b.textContent = 'Reset'; }, 3000);
+			return;
+		}
+		clearTimeout(resetArmed); resetArmed = 0; b.textContent = 'Reset';
 		config = defaultConfig(config.logos);
 		save(); renderAll(); select(0);
+		toast('Playlist and settings reset (uploaded logos kept)');
 	});
 
 	function renderAll() { renderPlaylist(); renderEditor(); renderSettings(); renderLogos(); }
