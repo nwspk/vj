@@ -1134,10 +1134,11 @@ void main(){
 		}
 	};
 
-	function applyAudio(beam, t, s) {
-		const sc = 1 + s * (0.16 * audio.bass + 0.2 * audio.beat);
-		const rot = s * 0.09 * audio.beat * audio.kick + 0.02 * s * Math.sin(t * 0.5) * audio.mid;
-		const jit = s * 0.01 * audio.high * audio.high;
+	// s is the master sensitivity (a scene can tune its own); A holds the global amount of each effect
+	function applyAudio(beam, t, s, A) {
+		const sc = 1 + s * (0.16 * A.swell * audio.bass + 0.2 * A.pulse * audio.beat);
+		const rot = s * (0.09 * A.twist * audio.beat * audio.kick + 0.02 * A.sway * Math.sin(t * 0.5) * audio.mid);
+		const jit = s * 0.01 * A.shimmer * audio.high * audio.high;
 		const c = Math.cos(rot) * sc, sn = Math.sin(rot) * sc, a = beam.data;
 		for (let i = 0; i < beam.n; i++) {
 			const x = a[i * 3], y = a[i * 3 + 1];
@@ -1293,8 +1294,13 @@ void main(){
 	];
 	const AUDIO_FIELDS = [
 		{ k: 'reactive', label: 'React to sound', type: 'bool', def: false, help: 'Scenes pulse with the bass and kick on beats. Turns the microphone on when you press Play.' },
-		R('sensitivity', 'Sensitivity', 0, 3, 1),
-		{ k: 'autogain', label: 'Auto gain', type: 'bool', def: true }
+		R('sensitivity', 'Sensitivity', 0, 3, 1, 0.01, { help: 'Master amount: scales every effect below. A scene can set its own under Tune this scene.' }),
+		{ k: 'autogain', label: 'Auto gain', type: 'bool', def: true },
+		R('swell', 'Bass → size', 0, 3, 1, 0.01, { help: 'The drawing grows with the bass.' }),
+		R('pulse', 'Beat → size', 0, 3, 1, 0.01, { help: 'A jump in size on each beat.' }),
+		R('twist', 'Beat → twist', 0, 3, 1, 0.01, { help: 'A turn on each beat, alternating left and right.' }),
+		R('sway', 'Mids → sway', 0, 3, 1, 0.01, { help: 'A slow rocking that follows the mid frequencies.' }),
+		R('shimmer', 'Highs → shimmer', 0, 3, 1, 0.01, { help: 'The beam jitters with the treble.' })
 	];
 	// what a scene can set for itself: every phosphor and beam setting, and how hard it reacts to sound
 	const TUNE_FIELDS = [
@@ -1464,7 +1470,7 @@ void main(){
 			morph(beamM, beamA, beamB, u);
 			out = beamM; T = blendTuning(tA, tB, u); // settings melt across too
 		}
-		if (config.audio.reactive && audio.active) applyAudio(out, now, T.sensitivity);
+		if (config.audio.reactive && audio.active) applyAudio(out, now, T.sensitivity, config.audio);
 		st.master = lerp(st.master, st.blackout ? 0 : 1, 1 - Math.exp(-dt * 4));
 		renderer.draw(scanner.process(out, T, dt), T, reg, dt, st.master);
 		if (st.mode === 'admin') updateMeters();
