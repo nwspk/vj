@@ -873,9 +873,23 @@ void main(){
 	o=vec4(col,1.0);
 }`;
 
+	// the built-in colours: named after real CRT phosphors (the shader treats each as a per-channel gain)
 	const PHOSPHORS = {
 		p31: [0.18, 1.0, 0.32], p1: [0.1, 1.0, 0.15], p7: [0.25, 0.55, 1.0], p3: [1.0, 0.55, 0.08], p4: [0.8, 0.85, 1.0], red: [1.0, 0.12, 0.08]
 	};
+	const PHOSPHOR_NAMES = [['p31', 'P31 green'], ['p1', 'P1 green'], ['p7', 'P7 blue'], ['p4', 'P4 white'], ['p3', 'P3 amber'], ['red', 'Red']];
+	const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+	// a colour is a preset key or a custom '#rrggbb'; customs are scaled so the strongest channel is full,
+	// so a dark pick changes the hue, not the brightness
+	function rgbOf(key) {
+		if (PHOSPHORS[key]) return PHOSPHORS[key];
+		if (isHex(key)) {
+			const c = [1, 3, 5].map((i) => parseInt(key.slice(i, i + 2), 16) / 255), m = Math.max(...c);
+			if (m > 0.02) return c.map((v) => v / m);
+		}
+		return PHOSPHORS.p31;
+	}
+	const cssOf = (key) => `rgb(${rgbOf(key).map((v) => Math.round(v * 255)).join(',')})`;
 
 	class Renderer {
 		constructor(canvas) {
@@ -1280,7 +1294,7 @@ void main(){
 	// ───────────────────────── config ─────────────────────────
 	const STORE = 'newspeak-vj-v1';
 	const LOOK_FIELDS = [
-		SEL('color', 'Phosphor', [['p31', 'P31 green'], ['p1', 'P1 green'], ['p7', 'P7 blue'], ['p3', 'P3 amber'], ['p4', 'P4 white'], ['red', 'Red']], 'p31'),
+		SEL('color', 'Phosphor', () => [...PHOSPHOR_NAMES, ...config.colors.map((c) => [c, 'Custom ' + c])], 'p31', { help: 'Add your own colours under Colours below.' }),
 		R('beam', 'Beam width', 0.4, 5, 1.5, 0.05), R('brightness', 'Brightness', 0.2, 3, 1.1), R('glow', 'Glow', 0, 3, 1.1),
 		R('persistence', 'Persistence', 0, 0.97, 0.82, 0.005, { help: 'How long the phosphor glows after the beam passes.' }),
 		SEL('rate', 'Beam speed', [['0', 'Instant (whole drawing every frame)'], ['192000', '192,000 points/s'], ['96000', '96,000 points/s'], ['48000', '48,000 points/s (audio)'], ['24000', '24,000 points/s'], ['12000', '12,000 points/s']], '96000',
@@ -1307,10 +1321,14 @@ void main(){
 		{ k: 'colorCycle', label: 'Cycle phosphor colours', type: 'bool', def: false, help: 'Every scene, whatever its own phosphor, slowly drifts through all the colours in turn.' },
 		R('cycleSeconds', 'Seconds per colour', 5, 600, 60, 1, { help: 'How long each colour takes to melt into the next. Separate from the scene timing.' })
 	];
-	const CYCLE_ORDER = ['p31', 'p1', 'p7', 'p4', 'p3', 'red'];
+	const CYCLE_ORDER = ['p31', 'p1', 'p7', 'p4', 'p3', 'red']; // the default cycle
+	const allColors = () => [...PHOSPHOR_NAMES.map(([k]) => k), ...config.colors];
 	function cycleRgb(phase) { // phase counts colours; ease so each colour lingers and the blend passes quickly
-		const n = CYCLE_ORDER.length, i = Math.floor(phase), f = phase - i;
-		const a = PHOSPHORS[CYCLE_ORDER[((i % n) + n) % n]], b = PHOSPHORS[CYCLE_ORDER[(((i + 1) % n) + n) % n]];
+		const pick = new Set(config.look.cycleColors), list = allColors().filter((k) => pick.has(k));
+		const n = list.length;
+		if (!n) return null;
+		const i = Math.floor(phase), f = phase - i;
+		const a = rgbOf(list[i % n]), b = rgbOf(list[(i + 1) % n]);
 		const u = easeInOut(f);
 		return a.map((v, j) => lerp(v, b[j], u));
 	}
@@ -1323,7 +1341,7 @@ void main(){
 	function tuningOf(cfg) {
 		const o = {};
 		for (const d of TUNE_FIELDS) { const v = cfg && cfg.tune ? cfg.tune[d.k] : undefined; o[d.k] = v !== undefined ? v : config[d.from][d.k]; }
-		o.rgb = PHOSPHORS[o.color] || PHOSPHORS.p31;
+		o.rgb = rgbOf(o.color);
 		return o;
 	}
 	function blendTuning(a, b, u) {
@@ -1348,7 +1366,8 @@ void main(){
 		const S = (type, _seconds, params) => normScene({ type, params }); // (the seconds are the playlist's, not the scene's)
 		return {
 			version: 1,
-			look: { ...defaultsOf(LOOK_FIELDS), ...defaultsOf(CYCLE_FIELDS) },
+			look: { ...defaultsOf(LOOK_FIELDS), ...defaultsOf(CYCLE_FIELDS), cycleColors: [...CYCLE_ORDER] },
+			colors: [],
 			audio: defaultsOf(AUDIO_FIELDS),
 			playback: defaultsOf(PLAY_FIELDS),
 			logos,
@@ -1386,9 +1405,14 @@ void main(){
 		const d = defaultConfig();
 		const logos = Array.isArray(raw.logos) ? raw.logos.filter((l) => l && l.id && Array.isArray(l.paths)) : [];
 		const scenes = Array.isArray(raw.scenes) ? raw.scenes.map(normScene).filter(Boolean) : d.scenes;
+		const colors = Array.isArray(raw.colors) ? [...new Set(raw.colors.filter(isHex).map((c) => c.toLowerCase()))] : [];
+		const look = { ...d.look, ...(raw.look || {}) };
+		const known = new Set([...PHOSPHOR_NAMES.map(([k]) => k), ...colors]);
+		look.cycleColors = Array.isArray(look.cycleColors) ? look.cycleColors.filter((k) => known.has(k)) : [...CYCLE_ORDER];
 		return {
 			version: 1,
-			look: { ...d.look, ...(raw.look || {}) },
+			look,
+			colors,
 			audio: { ...d.audio, ...(raw.audio || {}) },
 			playback: { ...d.playback, ...(raw.playback || {}) },
 			logos,
@@ -1483,7 +1507,8 @@ void main(){
 			out = beamM; T = blendTuning(tA, tB, u); // settings melt across too
 		}
 		st.cyclePhase += dt / Math.max(1, config.look.cycleSeconds);
-		if (config.look.colorCycle) T = { ...T, rgb: cycleRgb(st.cyclePhase) };
+		const cyc = config.look.colorCycle && cycleRgb(st.cyclePhase);
+		if (cyc) T = { ...T, rgb: cyc };
 		if (config.audio.reactive && audio.active) applyAudio(out, now, T.sensitivity, config.audio);
 		st.master = lerp(st.master, st.blackout ? 0 : 1, 1 - Math.exp(-dt * 4));
 		renderer.draw(scanner.process(out, T, dt), T, reg, dt, st.master);
@@ -1720,9 +1745,46 @@ void main(){
 		const mount = (sel, fields, obj) => { const box = $(sel); box.replaceChildren(...fields.map((d) => field(d, obj, save))); };
 		mount('#lookFields', LOOK_FIELDS, config.look);
 		mount('#cycleFields', CYCLE_FIELDS, config.look);
+		renderColors();
 		mount('#audioFields', AUDIO_FIELDS, config.audio);
 		mount('#playFields', PLAY_FIELDS, config.playback);
 	}
+
+	// the colour list: every preset and custom colour, ticked if the cycle uses it
+	function renderColors() {
+		const ul = $('#colorList');
+		ul.replaceChildren();
+		for (const k of allColors()) {
+			const preset = PHOSPHOR_NAMES.find(([p]) => p === k);
+			const cb = h('input', { type: 'checkbox', 'aria-label': `Use ${preset ? preset[1] : k} in the colour cycle` });
+			cb.checked = config.look.cycleColors.includes(k);
+			cb.addEventListener('change', () => {
+				const on = new Set(config.look.cycleColors);
+				cb.checked ? on.add(k) : on.delete(k);
+				config.look.cycleColors = allColors().filter((c) => on.has(c));
+				save();
+			});
+			ul.append(h('li', {},
+				h('label', {}, cb, h('i', { class: 'swatch', style: `background:${cssOf(k)}` }), h('span', {}, preset ? preset[1] : k)),
+				preset ? h('small', {}, 'built in') : h('button', { class: 'danger', onclick: () => removeColor(k) }, 'Remove')));
+		}
+	}
+	function addColor(hex) {
+		hex = hex.toLowerCase();
+		if (!isHex(hex)) return;
+		if (config.colors.includes(hex)) { toast(hex + ' is already in the list'); return; }
+		config.colors.push(hex);
+		config.look.cycleColors = allColors().filter((c) => c === hex || config.look.cycleColors.includes(c));
+		save(); renderSettings(); renderEditor();
+	}
+	function removeColor(hex) {
+		config.colors = config.colors.filter((c) => c !== hex);
+		config.look.cycleColors = config.look.cycleColors.filter((c) => c !== hex);
+		if (config.look.color === hex) config.look.color = 'p31';
+		for (const s of config.scenes) if (s.tune && s.tune.color === hex) delete s.tune.color;
+		save(); renderSettings(); renderPlaylist(); renderEditor();
+	}
+	$('#colorAdd').addEventListener('click', () => addColor($('#colorPick').value));
 
 	function renderLogos() {
 		const ul = $('#logoList');
