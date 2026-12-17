@@ -40,4 +40,4 @@ Live at https://vj.newspeak.house
 
 Static files on GitHub Pages: Settings → Pages → Deploy from branch → `main` / root.
 The `CNAME` file holds `vj.newspeak.house`; the DNS needs a CNAME record
-`vj` → `edsaperia.github.io`.
+`vj` → `nwspk.github.io` (the repo lives at github.com/nwspk/vj).
